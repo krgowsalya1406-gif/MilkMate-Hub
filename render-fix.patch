@@ -1,0 +1,631 @@
+diff --git a/.env.example b/.env.example
+index 4afbef8..f4a2e7a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -13,3 +13,13 @@ SECRET_KEY=
+ 
+ # Set to 1 only while developing (shows detailed errors).
+ FLASK_DEBUG=0
++
++# ---- Only for Render / a cloud MySQL (leave empty on your own computer) ----
++# Either fill the five DB_* lines above, OR use one connection URL instead:
++#   DB_URL=mysql://USER:PASSWORD@HOST:PORT/DBNAME
++# (special characters in the password must be percent-encoded, e.g. @ -> %40)
++DB_URL=
++# Path of the provider's CA certificate file, if it gives you one (e.g. certs/ca.pem).
++DB_SSL_CA=
++# Set to 1 ONLY if your provider says "no SSL". Normally leave empty.
++DB_SSL_DISABLED=
+diff --git a/README.md b/README.md
+index 9eb0dd2..10fe731 100644
+--- a/README.md
++++ b/README.md
+@@ -72,6 +72,34 @@ python tests/test_app.py
+ 
+ ---
+ 
++## Deploy on Render
++
++Render can run the website but **cannot host MySQL for free**, so you need a
++MySQL database from a provider (Aiven, TiDB Cloud, Oracle Cloud, Railway ...).
++Check each provider's current free/paid plans yourself.
++
++1. Create the MySQL database. Note its host, port, user, password and database name.
++2. Render > your web service > **Environment**. Add (never put these in the code):
++
++| Name | Value |
++|---|---|
++| `SECRET_KEY` | any long random text (a Blueprint creates it for you) |
++| `DB_HOST` | host from your MySQL provider (NOT `localhost`) |
++| `DB_PORT` | port from the provider (often 3306) |
++| `DB_USER` | user name from the provider |
++| `DB_PASSWORD` | password from the provider |
++| `DB_NAME` | database name (the provider creates it; MilkMate creates the tables) |
++| `DB_SSL_CA` | optional: path of the provider's CA file inside the repo |
++| `DB_URL` | optional: `mysql://USER:PASSWORD@HOST:PORT/DBNAME` instead of the five DB_* values |
++
++3. Build command `pip install -r requirements.txt`; start command
++   `gunicorn app:app --workers 2 --timeout 60 --bind 0.0.0.0:$PORT`; health check path `/healthz`.
++4. Open `https://YOUR-SITE.onrender.com/healthz/db`. You should see
++   `{"database":"ok","tables":6}`. Anything else names the problem and the variable to fix;
++   the Render **Logs** tab shows a line starting `MILKMATE DB ERROR`.
++
++On Render, MilkMate never falls back to `localhost`: missing settings are reported by name.
++
+ ## Project structure
+ 
+ ```text
+@@ -86,7 +114,8 @@ MilkMate-Hub/
+ ├── static/
+ │   ├── css/style.css
+ │   └── js/main.js
+-└── tests/test_app.py # end-to-end test
++├── render.yaml       # Render Blueprint (no secrets inside)
++└── tests/            # test_app.py (features), test_db_config.py (database settings/errors)
+ ```
+ 
+ ## Database tables
+diff --git a/app.py b/app.py
+index 71c3c83..2eb599e 100644
+--- a/app.py
++++ b/app.py
+@@ -18,13 +18,19 @@ from pdf_bill import build_bill_pdf
+ 
+ app = Flask(__name__)
+ 
++ON_RENDER = db.on_render()
++
+ _secret = os.getenv("SECRET_KEY")
+ if not _secret:
+-    # Works for a quick start, but everyone gets logged out on each restart.
++    if ON_RENDER:
++        # Several workers must share one key, otherwise logins randomly break.
++        raise RuntimeError("SECRET_KEY must be set in the Render environment.")
++    # Works for a quick local start, but everyone gets logged out on each restart.
+     _secret = secrets.token_hex(32)
+     print("NOTE: SECRET_KEY is not set in .env - using a temporary one.")
+ app.secret_key = _secret
+-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
++app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
++                  SESSION_COOKIE_SECURE=ON_RENDER)
+ 
+ MILK_TYPES = ("cow", "buffalo")
+ METHODS = ("cash", "upi", "online")
+@@ -108,7 +114,7 @@ _schema_ready = False
+ @app.before_request
+ def before_request():
+     global _schema_ready
+-    if request.endpoint == "static":
++    if request.endpoint in ("static", "healthz", "healthz_db"):
+         return
+     if not _schema_ready:
+         db.init_schema()
+@@ -156,12 +162,14 @@ def not_found(_e):
+ 
+ 
+ @app.errorhandler(mysql.connector.Error)
++@app.errorhandler(db.DatabaseConfigError)
+ def database_error(exc):
+-    app.logger.exception("Database error: %s", exc)
+-    return render_template(
+-        "error.html", title="Database problem",
+-        message="MilkMate could not talk to MySQL. Make sure MySQL is running and the "
+-                "details in your .env file are correct, then refresh."), 500
++    info = db.describe_error(exc)
++    # The Render log shows the reason (never the password). The public page shows
++    # only a safe summary: no host name, user name or password.
++    app.logger.error("MILKMATE DB ERROR [%s] %s | HINT: %s", info["category"], info["log"], info["hint"])
++    return render_template("error.html", title="Database problem",
++                           message=info["public"], hint=info["hint"], show_hint=ON_RENDER or app.debug), 500
+ 
+ 
+ @app.errorhandler(500)
+@@ -174,6 +182,31 @@ def server_error(_e):
+ # Vendor register / login / logout
+ # --------------------------------------------------------------------------
+ 
++@app.route("/healthz")
++def healthz():
++    """Used by Render to check the app is alive (does not touch the database)."""
++    return "ok", 200, {"Content-Type": "text/plain"}
++
++
++@app.route("/healthz/db")
++def healthz_db():
++    """Open this page to see whether the website can use its database.
++    Shows only safe information: no host, user name or password."""
++    try:
++        db.init_schema()
++        row = db.query_one(
++            "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE()")
++        return {"database": "ok", "tables": row["n"]}, 200
++    except (mysql.connector.Error, db.DatabaseConfigError) as exc:
++        info = db.describe_error(exc)
++        app.logger.error("MILKMATE DB ERROR [%s] %s | HINT: %s", info["category"], info["log"], info["hint"])
++        body = {"database": "error", "category": info["category"], "reason": info["public"],
++                "hint": info["hint"]}
++        if isinstance(exc, db.DatabaseConfigError) and exc.missing:
++            body["missing_variables"] = exc.missing
++        return body, 503
++
++
+ @app.route("/")
+ def index():
+     if g.vendor:
+@@ -745,8 +778,10 @@ if __name__ == "__main__":
+     try:
+         db.init_schema()
+         _schema_ready = True
+-    except mysql.connector.Error as exc:
+-        print("\nCould not connect to MySQL:", exc)
+-        print("Check that MySQL is running and that DB_USER / DB_PASSWORD in your .env file are right.")
++    except (mysql.connector.Error, db.DatabaseConfigError) as exc:
++        info = db.describe_error(exc)
++        print("\nCould not connect to MySQL:", info["public"])
++        print("What to check:", info["hint"])
++        print("(For your own computer: make sure MySQL is running and the values in your .env file are right.)")
+         sys.exit(1)
+     app.run(debug=os.getenv("FLASK_DEBUG") == "1")
+diff --git a/database.py b/database.py
+index c5c234e..bf0c733 100644
+--- a/database.py
++++ b/database.py
+@@ -1,51 +1,148 @@
+ """MySQL access for MilkMate.
+ 
+-Connection details come from environment variables (or a local .env file),
+-never from the code. See .env.example.
++Connection details are read from environment variables, never from the code:
++  * on Render: the "Environment" page of your web service
++  * on your own computer: a local .env file (see .env.example)
++
++Either give one DB_URL, or the separate DB_HOST / DB_PORT / DB_USER /
++DB_PASSWORD / DB_NAME values.
+ """
+ import os
+ import re
+ from pathlib import Path
++from urllib.parse import unquote, urlsplit
+ 
+ import mysql.connector
+ from dotenv import load_dotenv
+ from flask import g
+ 
+ BASE_DIR = Path(__file__).resolve().parent
+-load_dotenv(BASE_DIR / ".env")
++load_dotenv(BASE_DIR / ".env")  # does nothing if there is no .env (e.g. on Render)
+ 
++LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
+ 
+-def _settings():
+-    name = os.getenv("DB_NAME", "milkmate")
+-    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+-        raise RuntimeError("DB_NAME may only contain letters, digits and underscore.")
++
++class DatabaseConfigError(RuntimeError):
++    """The database settings are missing or wrong (nothing was even tried)."""
++
++    def __init__(self, message, missing=()):
++        super().__init__(message)
++        self.missing = list(missing)
++
++
++def on_render():
++    return bool(os.getenv("RENDER"))  # Render sets this automatically
++
++
++def _from_url(url):
++    parts = urlsplit(url.strip())
++    if not parts.scheme.startswith("mysql"):
++        raise DatabaseConfigError("DB_URL must start with mysql:// (copy the MySQL connection URL from your database provider).")
++    try:
++        port = parts.port or 3306
++    except ValueError:
++        raise DatabaseConfigError("DB_URL has an invalid port number.")
+     return {
+-        "host": os.getenv("DB_HOST", "localhost"),
+-        "port": int(os.getenv("DB_PORT", "3306")),
+-        "user": os.getenv("DB_USER", "root"),
+-        "password": os.getenv("DB_PASSWORD", ""),
+-        "database": name,
++        "host": parts.hostname or "",
++        "port": port,
++        "user": unquote(parts.username or ""),
++        "password": unquote(parts.password or ""),
++        "database": unquote(parts.path.lstrip("/")),
+     }
+ 
+ 
++def _settings():
++    """Return the connection settings, or raise DatabaseConfigError saying what is missing."""
++    url = os.getenv("DB_URL", "").strip()
++    if url:
++        cfg = _from_url(url)
++        names = {"host": "DB_URL (host)", "user": "DB_URL (user)", "database": "DB_URL (database name)"}
++    else:
++        try:
++            port = int(os.getenv("DB_PORT", "3306").strip() or "3306")
++        except ValueError:
++            raise DatabaseConfigError("DB_PORT must be a number (usually 3306).")
++        cfg = {
++            "host": os.getenv("DB_HOST", "").strip(),
++            "port": port,
++            "user": os.getenv("DB_USER", "").strip(),
++            "password": os.getenv("DB_PASSWORD", ""),
++            "database": os.getenv("DB_NAME", "").strip(),
++        }
++        names = {"host": "DB_HOST", "user": "DB_USER", "database": "DB_NAME"}
++        if on_render():
++            names["password"] = "DB_PASSWORD"
++
++    if on_render():
++        # There is no MySQL on the Render web server itself, so never guess defaults.
++        missing = [label for key, label in names.items() if not cfg.get(key)]
++        if missing:
++            raise DatabaseConfigError(
++                "Database settings are missing in the Render environment: " + ", ".join(missing) + ".",
++                missing)
++        if cfg["host"].lower() in LOCAL_HOSTS:
++            raise DatabaseConfigError(
++                "The database host is 'localhost' / 127.0.0.1, which is the Render server itself, "
++                "and Render has no MySQL there. Use the host name of your cloud MySQL database.", ["DB_HOST"])
++    else:
++        # Local development defaults (your own MySQL on your own computer).
++        cfg["host"] = cfg["host"] or "localhost"
++        cfg["user"] = cfg["user"] or "root"
++        cfg["database"] = cfg["database"] or "milkmate"
++
++    if not re.fullmatch(r"[A-Za-z0-9_$-]+", cfg["database"]):
++        raise DatabaseConfigError("The database name may only contain letters, digits, _ , $ and -.")
++    return cfg
++
++
++def _ssl_options():
++    """Cloud MySQL usually needs SSL. The driver turns SSL on by itself when the
++    server offers it. Optional settings:
++      DB_SSL_CA        path of the provider's CA certificate file (also verifies the server)
++      DB_SSL_DISABLED  set to 1 only if your provider does not support SSL at all
++    """
++    if os.getenv("DB_SSL_DISABLED", "").strip() in ("1", "true", "True", "yes"):
++        return {"ssl_disabled": True}
++    ca = os.getenv("DB_SSL_CA", "").strip()
++    if not ca:
++        return {}
++    path = Path(ca)
++    if not path.is_absolute():
++        path = BASE_DIR / path
++    if not path.is_file():
++        raise DatabaseConfigError(
++            "DB_SSL_CA points to a file that does not exist in the project. "
++            "Add the certificate file to your repository or clear DB_SSL_CA.", ["DB_SSL_CA"])
++    return {"ssl_ca": str(path), "ssl_verify_cert": True}
++
++
+ def connect(with_database=True):
+     cfg = _settings()
+     if not with_database:
+         cfg.pop("database")
+-    return mysql.connector.connect(charset="utf8mb4", autocommit=False, **cfg)
++    return mysql.connector.connect(charset="utf8mb4", autocommit=False, connection_timeout=10,
++                                   **_ssl_options(), **cfg)
+ 
+ 
+ def init_schema():
+-    """Create the database and all tables if they do not exist yet."""
++    """Create the tables (and the database, if the user is allowed to) when missing."""
+     name = _settings()["database"]
+-    conn = connect(with_database=False)
++    try:
++        conn = connect()  # the database normally exists already (always so on cloud MySQL)
++    except mysql.connector.errors.ProgrammingError as exc:
++        if exc.errno != 1049:  # 1049 = unknown database
++            raise
++        admin = connect(with_database=False)
++        try:
++            admin.cursor().execute(
++                f"CREATE DATABASE IF NOT EXISTS `{name}` "
++                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
++            admin.commit()
++        finally:
++            admin.close()
++        conn = connect()
+     try:
+         cur = conn.cursor()
+-        cur.execute(
+-            f"CREATE DATABASE IF NOT EXISTS `{name}` "
+-            "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+-        )
+-        cur.execute(f"USE `{name}`")
+         sql = (BASE_DIR / "schema.sql").read_text(encoding="utf-8")
+         # Drop comment lines, then run statement by statement.
+         sql = "\n".join(l for l in sql.splitlines() if not l.strip().startswith("--"))
+@@ -57,6 +154,50 @@ def init_schema():
+         conn.close()
+ 
+ 
++def describe_error(exc):
++    """Turn a database failure into a safe explanation.
++
++    Returns a dict:
++      category - short code, e.g. "unreachable"
++      public   - one sentence that is safe to show on the website (no host, user or password)
++      hint     - what the site owner should check
++      log      - one line for the server log (never contains the password)
++    """
++    if isinstance(exc, DatabaseConfigError):
++        return {"category": "config", "public": str(exc),
++                "hint": "Open your web service on Render, go to Environment, and add or fix the variables named above.",
++                "log": f"config problem: {exc}"}
++
++    errno = getattr(exc, "errno", None)
++    table = {
++        (2003, 2005, 2013, 2006, 2055, 2002): (
++            "unreachable", "The website could not reach the database server.",
++            "Check DB_HOST and DB_PORT. If your database provider has an IP allow-list or firewall, allow connections from Render."),
++        (1045,): (
++            "login", "The database refused the user name or password.",
++            "Check DB_USER and DB_PASSWORD (copy them again from your database provider)."),
++        (1130,): (
++            "not_allowed", "The database does not accept connections from this server.",
++            "In your database provider's settings, allow connections from Render (IP allow-list) or from all addresses."),
++        (1044, 1142, 1143, 1227): (
++            "privileges", "The database user does not have enough rights.",
++            "Give the user full rights on the MilkMate database (it must be able to create tables)."),
++        (1049,): (
++            "no_database", "The database name does not exist and could not be created.",
++            "Create an empty database in your provider's dashboard and set DB_NAME to its name."),
++        (2026, 2027): (
++            "ssl", "The secure (SSL) connection to the database failed.",
++            "Set DB_SSL_CA to your provider's CA certificate file, or set DB_SSL_DISABLED=1 only if the provider has no SSL."),
++    }
++    for codes, (category, public, hint) in table.items():
++        if errno in codes:
++            return {"category": category, "public": f"{public} (error {errno})", "hint": hint,
++                    "log": f"{category}: {exc}"}
++    return {"category": "other", "public": f"The database returned an unexpected error{f' ({errno})' if errno else ''}.",
++            "hint": "Open the Render logs and look for the line starting with MILKMATE DB ERROR.",
++            "log": f"other: {type(exc).__name__}: {exc}"}
++
++
+ # ---- per-request helpers -------------------------------------------------
+ 
+ def get_db():
+@@ -68,7 +209,10 @@ def get_db():
+ def close_db(_exc=None):
+     conn = g.pop("db", None)
+     if conn is not None:
+-        conn.close()
++        try:
++            conn.close()
++        except mysql.connector.Error:
++            pass
+ 
+ 
+ def query_all(sql, params=()):
+diff --git a/render.yaml b/render.yaml
+new file mode 100644
+index 0000000..24d2aff
+--- /dev/null
++++ b/render.yaml
+@@ -0,0 +1,30 @@
++# Render Blueprint - Render reads this file when you choose "New > Blueprint".
++# Render cannot host MySQL, so DB_* values point to an external MySQL
++# (e.g. Aiven, TiDB Cloud, Railway). Alternatively set one DB_URL instead of the
++# five DB_* values.. You type them in the Render dashboard;
++# they are NOT stored in this file.
++services:
++  - type: web
++    name: milkmate
++    runtime: python
++    plan: free
++    buildCommand: pip install -r requirements.txt
++    startCommand: gunicorn app:app --workers 2 --timeout 60 --bind 0.0.0.0:$PORT
++    healthCheckPath: /healthz
++    envVars:
++      - key: SECRET_KEY
++        generateValue: true
++      - key: DB_HOST
++        sync: false
++      - key: DB_PORT
++        sync: false
++      - key: DB_USER
++        sync: false
++      - key: DB_PASSWORD
++        sync: false
++      - key: DB_NAME
++        sync: false
++      - key: DB_SSL_CA
++        sync: false
++      - key: DB_SSL_DISABLED
++        sync: false
+diff --git a/requirements.txt b/requirements.txt
+index 2f5cf6b..bab6107 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -2,4 +2,4 @@ Flask>=3.0
+ mysql-connector-python>=8.4
+ python-dotenv>=1.0
+ reportlab>=4.0
+-gunicorn
+\ No newline at end of file
++gunicorn>=22.0
+diff --git a/templates/error.html b/templates/error.html
+index 533c151..3088c9a 100644
+--- a/templates/error.html
++++ b/templates/error.html
+@@ -4,6 +4,7 @@
+ <div class="auth-box">
+     <h1>{{ title }}</h1>
+     <p class="sub">{{ message }}</p>
++    {% if hint and show_hint %}<p class="hint" style="margin-bottom:16px"><b>Site owner:</b> {{ hint }}</p>{% endif %}
+     <a class="btn" href="{{ url_for('index') }}">Go to home</a>
+ </div>
+ {% endblock %}
+@@ -11,6 +12,7 @@
+ <div class="panel" style="max-width:560px">
+     <h1>{{ title }}</h1>
+     <p class="hint" style="margin:10px 0 18px">{{ message }}</p>
++    {% if hint and show_hint %}<p class="hint" style="margin-bottom:18px"><b>Site owner:</b> {{ hint }}</p>{% endif %}
+     <a class="btn" href="{{ url_for('dashboard') }}">Back to dashboard</a>
+ </div>
+ {% endblock %}
+diff --git a/tests/test_db_config.py b/tests/test_db_config.py
+new file mode 100644
+index 0000000..4a9e433
+--- /dev/null
++++ b/tests/test_db_config.py
+@@ -0,0 +1,154 @@
++"""Tests for database settings, error messages and the /healthz/db page.
++
++Simulates what happens on Render (missing variables, wrong host, wrong password,
++URL with special characters, SSL certificate) against a real MySQL server.
++
++Needs the usual DB_HOST / DB_USER / DB_PASSWORD / DB_NAME of a TEST database.
++Optional (those cases are skipped when not set):
++  TEST_URL_USER, TEST_URL_PASSWORD   a MySQL user whose password has special characters
++  TEST_MYSQL_CA                      path of the MySQL server's CA file (to test SSL)
++  TEST_NO_CREATE_USER / _PASSWORD    a user that may NOT create databases
++"""
++import io
++import logging
++import os
++import sys
++from urllib.parse import quote
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++BASE_ENV = {k: os.environ.get(k, "") for k in ("DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME")}
++os.environ["RENDER"] = "1"          # behave like Render for the whole test
++os.environ.setdefault("SECRET_KEY", "test-secret-key-not-used-anywhere")
++
++import app as milkmate  # noqa: E402
++import database as db  # noqa: E402
++
++results = []
++log_stream = io.StringIO()
++handler = logging.StreamHandler(log_stream)
++milkmate.app.logger.addHandler(handler)
++
++
++def check(name, cond, detail=""):
++    results.append(bool(cond))
++    print(("PASS  " if cond else "FAIL  ") + name + ("" if cond else f"   <-- {detail}"))
++
++
++def set_env(**kw):
++    for k in ("DB_URL", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME", "DB_SSL_CA", "DB_SSL_DISABLED"):
++        os.environ.pop(k, None)
++    for k, v in kw.items():
++        if v is not None:
++            os.environ[k] = v
++
++
++def good_env(**override):
++    # Stand-in for a cloud host: a real host name (not localhost) that points at the test server.
++    d = {k: v for k, v in BASE_ENV.items() if v}
++    d["DB_HOST"] = os.environ.get("TEST_CLOUD_HOST", "db.test.internal")
++    d.update(override)
++    return d
++
++
++def page(url="/healthz/db"):
++    milkmate._schema_ready = False
++    log_stream.truncate(0); log_stream.seek(0)
++    r = milkmate.app.test_client().get(url)
++    return r, log_stream.getvalue()
++
++
++def main():
++    secret_pw = BASE_ENV["DB_PASSWORD"]
++
++    print("\n== Settings handling ==")
++    set_env(**{k: v for k, v in {}.items()})
++    r, log = page("/healthz/db")
++    j = r.get_json()
++    check("Render with NO database variables -> clear 503, not a crash", r.status_code == 503 and j["category"] == "config", (r.status_code, j))
++    check("  it names every missing variable", set(j.get("missing_variables", [])) == {"DB_HOST", "DB_USER", "DB_NAME", "DB_PASSWORD"}, j)
++    r2, _ = page("/login")
++    body = r2.get_data(as_text=True)
++    check("  site pages show a friendly page (500) that mentions Render, not '.env'", r2.status_code == 500 and "Render environment" in body and ".env" not in body, body[:200])
++    check("  the app is still alive afterwards (/healthz = 200)", milkmate.app.test_client().get("/healthz").status_code == 200)
++    check("  the server log has a MILKMATE DB ERROR line with the fix hint", "MILKMATE DB ERROR [config]" in log and "HINT" in log, log[-300:])
++
++    set_env(**good_env(DB_HOST="localhost"))
++    j = page()[0].get_json()
++    check("DB_HOST=localhost on Render is rejected with an explanation", j["category"] == "config" and "localhost" in j["reason"], j)
++
++    set_env(**good_env(DB_PORT="abc"))
++    j = page()[0].get_json()
++    check("DB_PORT not a number -> clear message", j["category"] == "config" and "DB_PORT" in j["reason"], j)
++
++    set_env(DB_URL="postgres://u:p@host:5432/db")
++    j = page()[0].get_json()
++    check("a postgres:// URL is rejected (project is MySQL only)", j["category"] == "config" and "mysql://" in j["reason"], j)
++
++    set_env(**good_env(DB_NAME="bad name;drop"))
++    j = page()[0].get_json()
++    check("database name with unsafe characters is rejected", j["category"] == "config", j)
++
++    set_env(**good_env(DB_SSL_CA="certs/does-not-exist.pem"))
++    j = page()[0].get_json()
++    check("DB_SSL_CA pointing to a missing file -> names DB_SSL_CA", j["category"] == "config" and j.get("missing_variables") == ["DB_SSL_CA"], j)
++
++    print("\n== Connection problems (real network / real MySQL) ==")
++    set_env(**good_env(DB_PORT="1"))
++    r, log = page()
++    j = r.get_json()
++    check("nothing listening on the port -> 'unreachable'", r.status_code == 503 and j["category"] == "unreachable", j)
++    check("  public answer has no host name, user name or password", "db.test.internal" not in str(j) and BASE_ENV["DB_USER"] not in str(j) and (not secret_pw or secret_pw not in str(j)), j)
++
++    set_env(**good_env(DB_PASSWORD="definitely-wrong-password"))
++    r, log = page()
++    j = r.get_json()
++    check("wrong password -> 'login' with a hint to check DB_USER / DB_PASSWORD", j["category"] == "login" and "DB_PASSWORD" in j["hint"], j)
++    check("  neither password (right or wrong) appears in the log", "definitely-wrong-password" not in log and (not secret_pw or secret_pw not in log), log[-300:])
++
++    no_create_user, no_create_pw = os.environ.get("TEST_NO_CREATE_USER"), os.environ.get("TEST_NO_CREATE_PASSWORD")
++    if no_create_user:
++        set_env(**good_env(DB_USER=no_create_user, DB_PASSWORD=no_create_pw, DB_NAME="database_that_does_not_exist"))
++        j = page()[0].get_json()
++        check("database missing + user may not create it -> 'privileges' or 'no_database'", j["category"] in ("privileges", "no_database", "login"), j)
++    else:
++        print("SKIP  restricted-user case (TEST_NO_CREATE_USER not set)")
++
++    print("\n== Working connections ==")
++    set_env(**good_env())
++    r, _ = page()
++    j = r.get_json()
++    check("separate DB_* variables -> database ok, 6 tables created", r.status_code == 200 and j == {"database": "ok", "tables": 6}, (r.status_code, j))
++    check("  home page and login page load", milkmate.app.test_client().get("/").status_code == 200 and milkmate.app.test_client().get("/login").status_code == 200)
++
++    u, p = os.environ.get("TEST_URL_USER"), os.environ.get("TEST_URL_PASSWORD")
++    if u:
++        url = f"mysql://{quote(u, safe='')}:{quote(p, safe='')}@{os.environ.get('TEST_CLOUD_HOST', 'db.test.internal')}:{BASE_ENV.get('DB_PORT') or 3306}/{BASE_ENV['DB_NAME']}?ssl-mode=REQUIRED"
++        set_env(DB_URL=url)
++        r, log = page()
++        check("DB_URL with @ / : # % in the password works", r.status_code == 200 and r.get_json()["database"] == "ok", (r.status_code, r.get_json()))
++        check("  the URL password never reaches the log", p not in log and quote(p, safe="") not in log)
++    else:
++        print("SKIP  DB_URL special-character case (TEST_URL_USER not set)")
++
++    ca = os.environ.get("TEST_MYSQL_CA")
++    if ca:
++        set_env(**good_env(DB_SSL_CA=ca))
++        r, _ = page()
++        check("DB_SSL_CA with the server's real CA file -> connects (certificate verified)", r.status_code == 200, r.get_json())
++        conn = db.connect()
++        cur = conn.cursor(); cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'"); cipher = cur.fetchone()[1]; conn.close()
++        check("  the connection really is encrypted", bool(cipher), cipher)
++    else:
++        print("SKIP  SSL certificate case (TEST_MYSQL_CA not set)")
++
++    set_env(**good_env())
++    conn = db.connect(); cur = conn.cursor(); cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'"); cipher = cur.fetchone()[1]; conn.close()
++    check("by default the driver encrypts the connection when the server supports it", bool(cipher), cipher)
++
++    print(f"\n{sum(results)} passed, {len(results) - sum(results)} failed, {len(results)} checks")
++    return 0 if all(results) else 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
