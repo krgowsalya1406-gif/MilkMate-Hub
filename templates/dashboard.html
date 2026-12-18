@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Dashboard</h1>
+        <p>{{ vendor.shop_name }} &middot; {{ today|dmy }}</p>
+    </div>
+    <a class="btn" href="{{ url_for('deliveries') }}">Record deliveries</a>
+</div>
+
+{% if low_stock %}
+<div class="alert-low">
+    <b>Low stock:</b>
+    {% for s in low_stock %}
+        {{ s.milk_type|title }} milk has {{ s.in_stock|qty }} L left (limit {{ s.low_limit|qty }} L){{ '; ' if not loop.last }}
+    {% endfor %}
+    &mdash; <a href="{{ url_for('inventory') }}">Add stock</a>
+</div>
+{% endif %}
+
+<div class="cards">
+    <div class="card">
+        <h3>Active customers</h3>
+        <div class="big">{{ customers.active|int }}</div>
+        <small>{{ customers.total }} in total</small>
+    </div>
+    <div class="card">
+        <h3>Today's deliveries</h3>
+        <div class="big">{{ todays.n }}</div>
+        <small>{{ todays.litres|qty }} L delivered today</small>
+    </div>
+    <div class="card">
+        <h3>Milk sales this month</h3>
+        <div class="big">{{ sales|money }}</div>
+        <small>Collected: {{ collected|money }}</small>
+    </div>
+    <div class="card">
+        <h3>Pending payments</h3>
+        <div class="big">{{ pending.amt|money }}</div>
+        <small>from {{ pending.n|int }} customer{{ '' if pending.n|int == 1 else 's' }}</small>
+    </div>
+</div>
+
+<div class="grid-2">
+    <div class="panel">
+        <h2>Recent payments</h2>
+        {% if recent %}
+        <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Customer</th><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+            {% for p in recent %}
+                <tr><td class="name" data-label="">{{ p.name }}</td><td data-label="Date">{{ p.paid_on|dmy }}</td><td data-label="Method">{{ p.method|upper }}</td><td class="num" data-label="Amount">{{ p.amount|money }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}
+        <div class="empty">No payments recorded yet.</div>
+        {% endif %}
+    </div>
+    <div class="panel">
+        <h2>Quick start</h2>
+        <div class="actions" style="flex-direction:column;align-items:stretch">
+            <a class="btn secondary" href="{{ url_for('customer_new') }}">+ Add a customer</a>
+            <a class="btn secondary" href="{{ url_for('deliveries') }}">Record today's deliveries</a>
+            <a class="btn secondary" href="{{ url_for('payments') }}">Record a payment</a>
+            <a class="btn secondary" href="{{ url_for('billing') }}">View this month's bills</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

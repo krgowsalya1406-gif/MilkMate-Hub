@@ -1,0 +1,110 @@
+{% extends 'base.html' %}
+{% block title %}Milk stock{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Milk stock</h1>
+        <p>Stock = litres you added minus litres delivered. It updates automatically when you save deliveries.</p>
+    </div>
+</div>
+
+<div class="cards cols-2">
+    {% for s in levels %}
+    <div class="card">
+        <h3>{{ s.milk_type|title }} milk in stock</h3>
+        <div class="big {{ 'neg' if s.in_stock < 0 }}">{{ s.in_stock|qty }} L</div>
+        <small>
+            Added {{ s.added|qty }} L &middot; Delivered {{ s.delivered|qty }} L &middot; Alert at {{ s.low_limit|qty }} L
+        </small>
+        <div style="margin-top:8px">
+            {% if s.in_stock <= 0 %}<span class="badge out">Out of stock</span>
+            {% elif s.low %}<span class="badge low">Low stock</span>
+            {% else %}<span class="badge ok">OK</span>{% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{% for s in levels if s.low %}
+<div class="alert-low">
+    <b>Low stock alert:</b> {{ s.milk_type|title }} milk is at {{ s.in_stock|qty }} L (limit {{ s.low_limit|qty }} L). Add stock soon.
+</div>
+{% endfor %}
+
+<div class="grid-2">
+    <form class="panel" method="post" action="{{ url_for('inventory_add') }}">
+        {{ csrf_input() }}
+        <h2>Add or remove stock</h2>
+        <div class="form-grid">
+            <div class="field">
+                <label for="milk_type">Milk type</label>
+                <select id="milk_type" name="milk_type">
+                    <option value="cow">Cow</option>
+                    <option value="buffalo">Buffalo</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="action">Action</label>
+                <select id="action" name="action">
+                    <option value="add">Add (purchase / collection)</option>
+                    <option value="remove">Remove (spoiled / lost)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="litres">Litres *</label>
+                <input id="litres" name="litres" type="number" step="any" min="0.01" required>
+            </div>
+            <div class="field">
+                <label for="entry_date">Date</label>
+                <input id="entry_date" name="entry_date" type="date" value="{{ today.isoformat() }}" max="{{ today.isoformat() }}" required>
+            </div>
+            <div class="field full">
+                <label for="note">Note</label>
+                <input id="note" name="note" maxlength="255" placeholder="Optional">
+            </div>
+        </div>
+        <button class="btn" type="submit">Save</button>
+    </form>
+
+    <form class="panel" method="post" action="{{ url_for('inventory_limits') }}">
+        {{ csrf_input() }}
+        <h2>Low-stock alert limits</h2>
+        <p class="hint" style="margin-bottom:12px">You get an alert (here and on the dashboard) when stock is at or below the limit.</p>
+        {% for s in levels %}
+        <div class="field">
+            <label for="limit_{{ s.milk_type }}">{{ s.milk_type|title }} milk - alert at (litres)</label>
+            <input id="limit_{{ s.milk_type }}" name="limit_{{ s.milk_type }}" type="number" step="any" min="0"
+                   value="{{ s.low_limit|qty }}" required>
+        </div>
+        {% endfor %}
+        <button class="btn" type="submit">Save limits</button>
+    </form>
+</div>
+
+<div class="panel">
+    <h2>Recent stock entries</h2>
+    {% if entries %}
+    <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Date / milk</th><th class="num">Litres</th><th>Note</th><th></th></tr></thead>
+        <tbody>
+        {% for e in entries %}
+            <tr>
+                <td class="name" data-label="">{{ e.entry_date|dmy }} &middot; {{ e.milk_type|title }}</td>
+                <td class="num {{ 'neg' if e.litres < 0 }}" data-label="Litres">{{ '+' if e.litres > 0 }}{{ e.litres|qty }}</td>
+                <td data-label="Note">{{ e.note or '-' }}</td>
+                <td class="num act" data-label="">
+                    <form method="post" action="{{ url_for('inventory_delete', eid=e.id) }}"
+                          data-confirm="Remove this stock entry?">
+                        {{ csrf_input() }}
+                        <button class="btn small danger" type="submit">Remove</button>
+                    </form>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">No stock entries yet. Add your first purchase above so stock can be tracked.</div>
+    {% endif %}
+</div>
+{% endblock %}

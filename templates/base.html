@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}MilkMate{% endblock %} | MilkMate</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A5%9B%3C/text%3E%3C/svg%3E">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+{% if vendor %}
+    {% set nav = [('dashboard', 'Dashboard', 'dashboard'), ('customers', 'Customers', 'customer'),
+                  ('deliveries', 'Deliveries', 'deliveries'), ('billing', 'Billing', 'bill'),
+                  ('payments', 'Payments', 'payment'), ('inventory', 'Stock', 'inventory')] %}
+    <div class="topbar no-print">
+        <button class="menu-btn" id="menu-btn" type="button" aria-label="Open menu">&#9776;</button>
+        <span>&#129371; MilkMate</span>
+    </div>
+    <nav class="sidebar no-print" id="sidebar">
+        <div class="brand">&#129371; MilkMate</div>
+        {% for endpoint, label, prefix in nav %}
+            <a href="{{ url_for(endpoint) }}"
+               class="{{ 'active' if request.endpoint and request.endpoint.startswith(prefix) else '' }}">{{ label }}</a>
+        {% endfor %}
+        <div class="who">{{ vendor.shop_name }}<br>{{ vendor.owner_name }}</div>
+        <form method="post" action="{{ url_for('logout') }}">
+            {{ csrf_input() }}
+            <button class="linklike" type="submit">Log out</button>
+        </form>
+    </nav>
+    <main class="main">
+        {% include '_flash.html' %}
+        {% block content %}{% endblock %}
+    </main>
+{% else %}
+    <div class="public-wrap">
+        <div>
+            {% include '_flash.html' %}
+            {% block public %}{% endblock %}
+        </div>
+    </div>
+{% endif %}
+<script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

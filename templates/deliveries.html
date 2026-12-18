@@ -1,0 +1,83 @@
+{% extends 'base.html' %}
+{% block title %}Deliveries{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Deliveries</h1>
+        <p>Record what you delivered. Quantities start from each customer's daily default.</p>
+    </div>
+</div>
+
+<form class="toolbar" method="get" action="{{ url_for('deliveries') }}">
+    <div>
+        <label for="date">Date</label>
+        <input id="date" name="date" type="date" value="{{ day.isoformat() }}" max="{{ today.isoformat() }}" required>
+    </div>
+    <div>
+        <label for="shift">Shift</label>
+        <select id="shift" name="shift">
+            <option value="morning" {{ 'selected' if shift == 'morning' }}>Morning</option>
+            <option value="evening" {{ 'selected' if shift == 'evening' }}>Evening</option>
+        </select>
+    </div>
+    {% if show_all %}<input type="hidden" name="all" value="1">{% endif %}
+    <div><button class="btn" type="submit">Open</button></div>
+</form>
+
+<div class="stats-row">
+    <div><b>{{ totals.morning.litres|qty if totals.morning else '0' }} L</b><span>Morning ({{ totals.morning.n if totals.morning else 0 }} customers)</span></div>
+    <div><b>{{ totals.evening.litres|qty if totals.evening else '0' }} L</b><span>Evening ({{ totals.evening.n if totals.evening else 0 }} customers)</span></div>
+</div>
+
+<form class="panel" method="post" action="{{ url_for('deliveries') }}">
+    {{ csrf_input() }}
+    <input type="hidden" name="date" value="{{ day.isoformat() }}">
+    <input type="hidden" name="shift" value="{{ shift }}">
+    {% if show_all %}<input type="hidden" name="all" value="1">{% endif %}
+    <h2>{{ shift|title }} &middot; {{ day|dmy }}</h2>
+
+    {% if rows %}
+    <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Customer</th><th>Milk</th><th>Status</th><th class="num">Litres</th></tr></thead>
+        <tbody>
+        {% for r in rows %}
+            <tr>
+                <td class="name" data-label=""><b>{{ r.name }}</b>{% if r.delivery_id %} <span class="badge ok">Saved</span>{% endif %}</td>
+                <td data-label="Milk">{{ r.milk_type|title }}</td>
+                <td data-label="Status">
+                    <select name="status_{{ r.id }}" data-missed-for="qty_{{ r.id }}" aria-label="Status for {{ r.name }}">
+                        <option value="delivered" {{ 'selected' if r.state == 'delivered' }}>Delivered</option>
+                        <option value="missed" {{ 'selected' if r.state == 'missed' }}>Missed</option>
+                    </select>
+                </td>
+                <td class="num" data-label="Litres">
+                    <input id="qty_{{ r.id }}" name="qty_{{ r.id }}" type="number" step="any" min="0" max="100"
+                           value="{{ r.qty|qty }}" aria-label="Litres for {{ r.name }}">
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    <div class="actions" style="margin-top:16px">
+        <button class="btn" type="submit">Save {{ shift }} deliveries</button>
+    </div>
+    {% else %}
+    <div class="empty">
+        No customers to show for the {{ shift }} shift.
+        {% if hidden %}({{ hidden }} customer(s) have 0 litres set for this shift.){% else %}
+        <a href="{{ url_for('customer_new') }}">Add a customer</a> first.{% endif %}
+    </div>
+    {% endif %}
+</form>
+
+{% if hidden or show_all %}
+<p class="hint">
+    {% if show_all %}
+        Showing all customers. <a href="{{ url_for('deliveries', date=day, shift=shift) }}">Show only customers with a default for this shift</a>
+    {% else %}
+        {{ hidden }} customer(s) with 0 litres for this shift are hidden.
+        <a href="{{ url_for('deliveries', date=day, shift=shift, all=1) }}">Show all customers</a> (for extra milk).
+    {% endif %}
+</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+{% block title %}Bill - {{ bill.name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>{{ bill.name }}</h1>
+        <p>Milk bill for {{ month_label }}</p>
+    </div>
+    <div class="actions no-print">
+        <a class="btn secondary" href="{{ url_for('billing', month=month) }}">Back</a>
+        <a class="btn" href="{{ url_for('bill_pdf', cid=bill.id, month=month) }}">Download PDF</a>
+        <a class="btn secondary" href="#" onclick="window.print();return false;">Print</a>
+    </div>
+</div>
+
+<div class="grid-2">
+    <div class="panel">
+        <h2>Summary</h2>
+        <p class="hint" style="margin-bottom:10px">
+            {{ bill.milk_type|title }} milk at {{ bill.rate_per_litre|money }} per litre
+            {% if bill.phone %}&middot; {{ bill.phone }}{% endif %}
+        </p>
+        <table class="bill-sum">
+            <tr><td>Milk delivered</td><td class="num">{{ bill.litres|qty }} L</td></tr>
+            <tr><td>Milk amount</td><td class="num">{{ bill.milk_amount|money }}</td></tr>
+            <tr><td>Previous balance</td><td class="num">{{ bill.previous_balance|money }}</td></tr>
+            <tr class="total"><td>Total</td><td class="num">{{ bill.total|money }}</td></tr>
+            <tr><td>Paid this month</td><td class="num">{{ bill.paid|money }}</td></tr>
+            <tr class="due"><td>Balance due</td><td class="num">{{ bill.due|money }}</td></tr>
+        </table>
+    </div>
+    <div class="panel">
+        <h2>Payments in {{ month_label }}</h2>
+        {% if bill.payments %}
+        <div class="table-wrap"><table class="stack">
+            <thead><tr><th>Date</th><th>Method</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+            {% for p in bill.payments %}
+                <tr><td data-label="Date">{{ p.paid_on|dmy }}</td><td data-label="Method">{{ p.method|upper }}</td><td class="num" data-label="Amount">{{ p.amount|money }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}
+        <div class="empty">No payments this month.</div>
+        {% endif %}
+    </div>
+</div>
+
+<div class="panel">
+    <h2>Daily deliveries</h2>
+    {% if bill.days %}
+    <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Date</th><th class="num">Morning (L)</th><th class="num">Evening (L)</th><th class="num">Amount</th></tr></thead>
+        <tbody>
+        {% for d in bill.days %}
+            <tr><td data-label="Date">{{ d.date|dmy }}</td><td class="num" data-label="Morning (L)">{{ d.morning|qty }}</td><td class="num" data-label="Evening (L)">{{ d.evening|qty }}</td><td class="num" data-label="Amount">{{ d.amount|money }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">No deliveries recorded in this month.</div>
+    {% endif %}
+</div>
+{% endblock %}

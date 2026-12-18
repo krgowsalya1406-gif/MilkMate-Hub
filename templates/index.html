@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block title %}Welcome{% endblock %}
+{% block public %}
+<div class="hero">
+    <div class="logo">&#129371;</div>
+    <h1>MilkMate</h1>
+    <p>Simple management for milk vendors: customers, daily deliveries, monthly bills, payments and stock.</p>
+    <div class="actions">
+        <a class="btn" href="{{ url_for('login') }}">Log in</a>
+        <a class="btn secondary" href="{{ url_for('register') }}">Create vendor account</a>
+    </div>
+    <ul>
+        <li>Morning &amp; evening deliveries</li>
+        <li>Monthly bills with PDF</li>
+        <li>Cash / UPI / online payments</li>
+        <li>Low-stock alerts</li>
+    </ul>
+</div>
+{% endblock %}

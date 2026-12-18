@@ -1,0 +1,62 @@
+{% extends 'base.html' %}
+{% block title %}Billing{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Monthly bills</h1>
+        <p>{{ month_label }} &middot; previous balance is carried forward automatically</p>
+    </div>
+</div>
+
+<form class="toolbar" method="get" action="{{ url_for('billing') }}">
+    <div>
+        <label for="month">Month</label>
+        <input id="month" name="month" type="month" value="{{ month }}" required>
+    </div>
+    <div><button class="btn" type="submit">Show</button></div>
+</form>
+
+<div class="cards cols-3">
+    <div class="card"><h3>Milk amount</h3><div class="big">{{ totals.milk|money }}</div></div>
+    <div class="card"><h3>Received this month</h3><div class="big">{{ totals.paid|money }}</div></div>
+    <div class="card"><h3>Total balance due</h3><div class="big">{{ totals.due|money }}</div></div>
+</div>
+
+<div class="panel">
+    {% if bills %}
+    <div class="table-wrap"><table class="stack">
+        <thead><tr>
+            <th>Customer</th><th class="num">Litres</th><th class="num">Milk amount</th>
+            <th class="num">Previous balance</th><th class="num">Total</th><th class="num">Paid</th>
+            <th class="num">Balance due</th><th>Status</th><th></th>
+        </tr></thead>
+        <tbody>
+        {% for b in bills %}
+            <tr>
+                <td class="name" data-label=""><b>{{ b.name }}</b></td>
+                <td class="num" data-label="Litres">{{ b.litres|qty }}</td>
+                <td class="num" data-label="Milk amount">{{ b.milk_amount|money }}</td>
+                <td class="num" data-label="Previous balance">{{ b.previous_balance|money }}</td>
+                <td class="num" data-label="Total">{{ b.total|money }}</td>
+                <td class="num" data-label="Paid">{{ b.paid|money }}</td>
+                <td class="num" data-label="Balance due"><b>{{ b.due|money }}</b></td>
+                <td data-label="Status">
+                    <span class="badge {{ b.state }}">
+                        {{ {'paid': 'Paid', 'partial': 'Partly paid', 'unpaid': 'Unpaid', 'none': 'No bill'}[b.state] }}
+                    </span>
+                </td>
+                <td class="num act" data-label="">
+                    <div class="actions" style="justify-content:flex-end;flex-wrap:nowrap">
+                        <a class="btn small secondary" href="{{ url_for('bill_detail', cid=b.id, month=month) }}">View</a>
+                        <a class="btn small" href="{{ url_for('bill_pdf', cid=b.id, month=month) }}">PDF</a>
+                    </div>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">No customers yet. <a href="{{ url_for('customer_new') }}">Add one</a> to start billing.</div>
+    {% endif %}
+</div>
+{% endblock %}

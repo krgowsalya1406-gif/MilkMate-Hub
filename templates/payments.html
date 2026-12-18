@@ -1,0 +1,92 @@
+{% extends 'base.html' %}
+{% block title %}Payments{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Payments</h1>
+        <p>Record cash, UPI and online payments from customers.</p>
+    </div>
+</div>
+
+<form class="panel" method="post" action="{{ url_for('payments') }}">
+    {{ csrf_input() }}
+    <h2>Record a payment</h2>
+    <div class="form-grid">
+        <div class="field">
+            <label for="customer_id">Customer *</label>
+            <select id="customer_id" name="customer_id" required>
+                <option value="">Choose customer</option>
+                {% for c in customers %}
+                    <option value="{{ c.id }}">{{ c.name }} (due {{ c.balance|money }}){{ ' - inactive' if c.status == 'inactive' }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="amount">Amount (&#8377;) *</label>
+            <input id="amount" name="amount" type="number" step="0.01" min="0.01" required>
+        </div>
+        <div class="field">
+            <label for="method">Method *</label>
+            <select id="method" name="method" required>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="online">Online</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="paid_on">Date *</label>
+            <input id="paid_on" name="paid_on" type="date" value="{{ today.isoformat() }}" max="{{ today.isoformat() }}" required>
+        </div>
+        <div class="field full">
+            <label for="note">Note</label>
+            <input id="note" name="note" maxlength="255" placeholder="Optional, e.g. UPI reference">
+        </div>
+    </div>
+    <button class="btn" type="submit">Save payment</button>
+</form>
+
+<form class="toolbar" method="get" action="{{ url_for('payments') }}">
+    <div>
+        <label for="month">Month</label>
+        <input id="month" name="month" type="month" value="{{ month }}" required>
+    </div>
+    <div><button class="btn" type="submit">Show</button></div>
+</form>
+
+<div class="cards cols-4">
+    <div class="card"><h3>Cash</h3><div class="big">{{ by_method.cash|money }}</div></div>
+    <div class="card"><h3>UPI</h3><div class="big">{{ by_method.upi|money }}</div></div>
+    <div class="card"><h3>Online</h3><div class="big">{{ by_method.online|money }}</div></div>
+    <div class="card"><h3>Total in {{ month_label }}</h3><div class="big">{{ total|money }}</div></div>
+</div>
+
+<div class="panel">
+    <h2>Payments in {{ month_label }}</h2>
+    {% if payments %}
+    <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Customer</th><th>Date</th><th>Method</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead>
+        <tbody>
+        {% for p in payments %}
+            <tr>
+                <td class="name" data-label=""><b>{{ p.name }}</b></td>
+                <td data-label="Date">{{ p.paid_on|dmy }}</td>
+                <td data-label="Method"><span class="badge ok">{{ p.method|upper }}</span></td>
+                <td class="num" data-label="Amount">{{ p.amount|money }}</td>
+                <td data-label="Note">{{ p.note or '-' }}</td>
+                <td class="num act" data-label="">
+                    <form method="post" action="{{ url_for('payment_delete', pid=p.id) }}"
+                          data-confirm="Remove this {{ p.amount|money }} payment from {{ p.name }}?">
+                        {{ csrf_input() }}
+                        <input type="hidden" name="month" value="{{ month }}">
+                        <button class="btn small danger" type="submit">Remove</button>
+                    </form>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">No payments recorded in {{ month_label }}.</div>
+    {% endif %}
+</div>
+{% endblock %}
